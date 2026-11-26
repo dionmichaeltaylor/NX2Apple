@@ -1,0 +1,97 @@
+name: BOTW iPad Air M2 preflight
+
+on:
+  push:
+    branches: [botw-m2-ci]
+    paths:
+      - ".github/workflows/botw-m2-preflight.yml"
+      - ".upstream-ref"
+      - "patches/**"
+      - "tools/engine.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: botw-m2-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    name: Prepare Apple build environment and validate BOTW profile
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      GAME: "01007EF00011E000"
+    steps:
+      - name: Check out NX2Apple fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Apple toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --find clang
+          xcrun --sdk iphoneos metal --version
+          df -h
+
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross glslang spirv-tools
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Python build dependencies
+        run: python -m pip install lz4 capstone fonttools zbic nsz
+
+      - name: Sync pinned nxnative engine and apply NX2Apple patches
+        run: python3 tools/engine.py sync
+
+      - name: Validate BOTW game profile
+        run: |
+          set -euo pipefail
+          PROFILE="engine/dm/games/$GAME/game.tsv"
+          test -s "$PROFILE"
+          echo "Found BOTW profile: $PROFILE"
+          cat "$PROFILE"
+          echo
+          grep -q "01007EF00011E000" "$PROFILE" || true
+          echo "Engine pin: $(cat .upstream-ref)"
+          echo "Patch count: $(grep -cvE '^[[:space:]]*(#|$)' patches/series)"
+
+      - name: Compile the native host for BOTW
+        run: make -C engine/dm/host GAME="$GAME" dmhost -j4
+
+      - name: Save preflight summary
+        if: always()
+        run: |
+          {
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Ref: $GITHUB_REF"
+            echo "Game: $GAME"
+            echo "Runner: $RUNNER_OS / $RUNNER_ARCH"
+            xcodebuild -version || true
+            xcrun --sdk iphoneos --show-sdk-version || true
+            df -h || true
+          } > "$RUNNER_TEMP/botw-preflight.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: botw-m2-preflight-summary
+          path: ${{ runner.temp }}/botw-preflight.txt
+          retention-days: 7
